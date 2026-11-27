@@ -487,6 +487,62 @@ body {
   line-height: 16px; text-align: center; padding: 0; display: none;
 }
 .vtl-notion:hover .vn-del { display: block; }
+
+/* ===== スマホ向け（2026-11-27）===== */
+/* 1時間の高さを広げて、指で押せる大きさにする */
+.vtl-hour, .vtl-slot { min-height: var(--vtlH, 64px); }
+.vtl-block { min-height: 30px; padding: 6px 10px; font-size: 13px; border-radius: 9px; }
+.vtl-block .vb-time { font-size: 11px; }
+.vtl-notion { padding: 6px 10px 6px 12px; font-size: 13px; }
+
+/* 指で触る端末では、消すボタンを常に出す（hoverが無いので） */
+@media (hover: none) {
+  .vtl-block .vb-del, .vtl-notion .vn-del {
+    display: block; width: 26px; height: 26px; line-height: 26px; font-size: 15px;
+    top: 3px; right: 3px; background: rgba(0,0,0,0.3);
+  }
+  .vtl-slot { cursor: default; }
+}
+
+/* 長押し中の目印 */
+.vtl-slot.lp-armed { background: #eef4ff; }
+.vtl-lp-hint {
+  position: absolute; left: 6px; right: 6px; height: 2px; background: #2563eb;
+  border-radius: 2px; pointer-events: none; z-index: 6;
+}
+
+/* 使い方の一言 */
+.vtl-tip {
+  margin: 8px 12px 4px; font-size: 12px; color: #6b7280;
+  background: #f3f4f6; border-radius: 8px; padding: 8px 12px; line-height: 1.6;
+}
+
+/* ===== 予定の編集シート ===== */
+.sheet-back {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.45);
+  z-index: 10000; display: flex; align-items: flex-end; justify-content: center;
+}
+.sheet {
+  background: #fff; width: 100%; max-width: 520px;
+  border-radius: 16px 16px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+  box-shadow: 0 -8px 30px rgba(0,0,0,0.25); font-family: inherit;
+}
+.sheet h3 { font-size: 15px; margin: 0 0 14px; color: #111827; font-weight: 700; }
+.sheet label { display: block; font-size: 12px; color: #6b7280; margin: 0 0 5px; font-weight: 600; }
+.sheet input[type=text], .sheet input[type=time] {
+  width: 100%; font-size: 16px; padding: 12px; border: 1.5px solid #d1d5db;
+  border-radius: 10px; font-family: inherit; color: #111827; background: #fff;
+}
+.sheet .row { display: flex; gap: 10px; margin-top: 12px; }
+.sheet .row > div { flex: 1; }
+.sheet .btns { display: flex; gap: 10px; margin-top: 18px; }
+.sheet button {
+  flex: 1; padding: 14px 10px; font-size: 15px; font-weight: 700; border-radius: 10px;
+  border: none; cursor: pointer; font-family: inherit;
+}
+.sheet .bt-save { background: #2563eb; color: #fff; }
+.sheet .bt-cancel { background: #f3f4f6; color: #374151; }
+.sheet .bt-del { background: #fee2e2; color: #b91c1c; flex: 0 0 96px; }
 </style>
 </head>
 <body>
@@ -511,6 +567,7 @@ body {
   <div class="tl-wrap" id="tlWrap"><!-- JSで構築 --></div>
   <div class="scroll-hint" id="scrollHint">← 横スクロールで時間移動 →</div>
   <!-- 縦レイアウト -->
+  <div class="vtl-tip" id="vtlTip" style="display:none;">長押しで予定を追加／予定をタップで名前と時刻を変更できます</div>
   <div class="vtl-wrap" id="vtlWrap" style="display:none;"><!-- JSで構築 --></div>
 </div>
 
@@ -799,7 +856,9 @@ function showBlockCtxMenu(e, blockId) {
 function renameBlock(blockId) {
   const block = schedBlocks.find(b => b.id === blockId);
   const el    = document.getElementById(`blk-${blockId}`);
-  if (!block || !el) return;
+  // 縦レイアウト（スマホ）には blk-xxx が無いので、編集シートを開く
+  if (!el) { openBlockEditor(blockId); return; }
+  if (!block) return;
 
   // 既存inputがあれば除去
   el.querySelector('.blk-input')?.remove();
@@ -1122,6 +1181,9 @@ function toggleLayout() {
   document.getElementById('tlWrap').style.display    = layoutMode === 'horizontal' ? '' : 'none';
   document.getElementById('scrollHint').style.display = layoutMode === 'horizontal' ? '' : 'none';
   document.getElementById('vtlWrap').style.display   = layoutMode === 'vertical'   ? '' : 'none';
+  const _tip = document.getElementById('vtlTip');
+  if (_tip) _tip.style.display = layoutMode === 'vertical' ? '' : 'none';
+  updateHeaderSub();
   if (layoutMode === 'vertical') {
     buildVerticalTimeline();
     renderVtlNotionBlocks();
@@ -1185,9 +1247,29 @@ function addVtlBlockEl(b) {
   el.style.top    = `${topPx}px`;
   el.style.height = `${heightPx}px`;
   el.innerHTML = `
-    <span class="vb-text">${esc(b.text)}</span>
+    <span class="vb-text">${esc(b.text || '（名前を付ける）')}</span>
     <span class="vb-time">${timeStr}</span>
-    <button class="vb-del" onclick="deleteBlock('${b.id}',event)">×</button>`;
+    <button class="vb-del" onclick="deleteBlock('${b.id}',event).then(redrawAll)">×</button>`;
+  // タップで編集（名前・時刻の変更）。スクロールと間違えないよう、指が動いたら開かない
+  let _tp = null;
+  el.addEventListener('touchstart', ev => { const t = ev.touches[0]; _tp = { x: t.clientX, y: t.clientY }; }, { passive: true });
+  el.addEventListener('touchmove',  ev => {
+    if (!_tp) return;
+    const t = ev.touches[0];
+    if (Math.abs(t.clientX - _tp.x) > 12 || Math.abs(t.clientY - _tp.y) > 12) _tp = null;
+  }, { passive: true });
+  el.addEventListener('touchend', ev => {
+    if (!_tp) return;
+    _tp = null;
+    if (ev.target.closest('.vb-del')) return;
+    ev.preventDefault();
+    openBlockEditor(b.id);
+  });
+  el.addEventListener('click', ev => {
+    if (Date.now() - _vtlTouched < 1000) return;   // タッチ由来の合成クリックは無視
+    if (ev.target.closest('.vb-del')) return;
+    openBlockEditor(b.id);
+  });
   slot.appendChild(el);
 }
 
@@ -1217,32 +1299,146 @@ function renderVtlNotionBlocks() {
   });
 }
 
-// 縦タイムライン：スロットクリックで新規ブロック
+// 縦タイムライン：新規ブロック
+// スマホは「長押し」でだけ作る（指が触れただけ・スクロールでは作らない）
+let _vtlTouched = 0;          // 直前にタッチした時刻（合成マウスイベント避け）
+let _vtlLp = null;            // 長押しの状態
+
+function vtlStartMinFromY(slotEl, clientY, hour) {
+  const rect = slotEl.getBoundingClientRect();
+  const rawY = clientY - rect.top;
+  const snapMin = Math.round(((rawY / VTL_HOUR_H) * 60) / SNAP_M) * SNAP_M;
+  return clampMin(hour * 60 + snapMin);
+}
+
+// マウス（PC）は今までどおりクリックで作る
 function onVtlSlotDown(e, hour) {
+  if (Date.now() - _vtlTouched < 1000) return;   // タッチ由来の合成クリックは無視
   if (e.target.closest('.vtl-block') || e.target.closest('.vtl-notion')) return;
   e.preventDefault();
-  const rect   = e.currentTarget.getBoundingClientRect();
-  const rawY   = e.clientY - rect.top;
-  const snapMin = Math.round(((rawY / VTL_HOUR_H) * 60) / SNAP_M) * SNAP_M;
-  const startMin = clampMin(hour * 60 + snapMin);
-  createVtlBlock(startMin);
+  createVtlBlock(vtlStartMinFromY(e.currentTarget, e.clientY, hour), true);
 }
+
+// タッチは長押し（450ms・指が動いたら取り消し）。preventDefaultしないのでスクロールできる
+const VTL_LP_MS = 450, VTL_LP_SLOP = 12;
 function onVtlSlotTouch(e, hour) {
+  _vtlTouched = Date.now();
   if (e.target.closest('.vtl-block') || e.target.closest('.vtl-notion')) return;
-  e.preventDefault();
-  const touch  = e.touches[0];
-  const rect   = e.currentTarget.getBoundingClientRect();
-  const rawY   = touch.clientY - rect.top;
-  const snapMin = Math.round(((rawY / VTL_HOUR_H) * 60) / SNAP_M) * SNAP_M;
-  const startMin = clampMin(hour * 60 + snapMin);
-  createVtlBlock(startMin);
+  const t = e.touches[0];
+  const slot = e.currentTarget;
+  const startMin = vtlStartMinFromY(slot, t.clientY, hour);
+  const hint = document.createElement('div');
+  hint.className = 'vtl-lp-hint';
+  hint.style.top = `${minToVY(startMin)}px`;
+  slot.appendChild(hint);
+  slot.classList.add('lp-armed');
+  _vtlLp = {
+    x: t.clientX, y: t.clientY, slot, hint,
+    timer: setTimeout(() => {
+      vtlLpClear();
+      if (navigator.vibrate) { try { navigator.vibrate(12); } catch(_) {} }
+      createVtlBlock(startMin, true);
+    }, VTL_LP_MS),
+  };
 }
-async function createVtlBlock(startMin) {
-  const block = { id: genId(), type: 'custom', text: '作業', startMin, endMin: startMin + 60 };
+function vtlLpClear() {
+  if (!_vtlLp) return;
+  clearTimeout(_vtlLp.timer);
+  _vtlLp.hint?.remove();
+  _vtlLp.slot?.classList.remove('lp-armed');
+  _vtlLp = null;
+}
+document.addEventListener('touchmove', e => {
+  if (!_vtlLp) return;
+  const t = e.touches[0];
+  if (Math.abs(t.clientX - _vtlLp.x) > VTL_LP_SLOP || Math.abs(t.clientY - _vtlLp.y) > VTL_LP_SLOP) vtlLpClear();
+}, { passive: true });
+document.addEventListener('touchend',    () => { _vtlTouched = Date.now(); vtlLpClear(); }, { passive: true });
+document.addEventListener('touchcancel', vtlLpClear, { passive: true });
+
+async function createVtlBlock(startMin, openEditor) {
+  const block = { id: genId(), type: 'custom', text: '', startMin, endMin: startMin + 60 };
   schedBlocks.push(block);
   addVtlBlockEl(block);
   updateClipUsed();
   await saveBlock(block);
+  if (openEditor) openBlockEditor(block.id, true);
+}
+
+// ===== 予定の編集シート（名前・時刻・削除。スマホでも必ず名前を直せる）=====
+function openBlockEditor(blockId, isNew) {
+  const b = schedBlocks.find(x => x.id === blockId);
+  if (!b) return;
+  document.querySelector('.sheet-back')?.remove();
+  const hhmm = m => `${p2(Math.floor(m/60))}:${p2(m%60)}`;
+
+  const back = document.createElement('div');
+  back.className = 'sheet-back';
+  back.innerHTML = `
+    <div class="sheet" role="dialog" aria-modal="true">
+      <h3>${isNew ? '予定を追加' : '予定を編集'}</h3>
+      <label for="shName">名前</label>
+      <input type="text" id="shName" maxlength="50" placeholder="例）302 テロップ起こし" value="${esc(b.text||'')}">
+      <div class="row">
+        <div><label for="shStart">開始</label><input type="time" id="shStart" step="300" value="${hhmm(b.startMin)}"></div>
+        <div><label for="shEnd">終了</label><input type="time" id="shEnd" step="300" value="${hhmm(b.endMin ?? b.startMin+60)}"></div>
+      </div>
+      <div class="btns">
+        <button type="button" class="bt-del">削除</button>
+        <button type="button" class="bt-cancel">キャンセル</button>
+        <button type="button" class="bt-save">保存</button>
+      </div>
+    </div>`;
+  document.body.appendChild(back);
+
+  const nameEl = back.querySelector('#shName');
+  setTimeout(() => { nameEl.focus(); if (isNew) nameEl.select(); }, 60);
+
+  const close = () => back.remove();
+  back.addEventListener('click', ev => { if (ev.target === back) close(); });
+  back.querySelector('.bt-cancel').addEventListener('click', close);
+
+  back.querySelector('.bt-del').addEventListener('click', async () => {
+    close();
+    await deleteBlock(blockId, { stopPropagation(){} });
+    redrawAll();
+  });
+
+  const save = async () => {
+    const toMin = v => { const [h,m] = (v||'').split(':').map(Number); return (h*60 + (m||0)); };
+    const name = nameEl.value.trim();
+    let s0 = clampMin(toMin(back.querySelector('#shStart').value));
+    let e0 = clampMin(toMin(back.querySelector('#shEnd').value));
+    if (e0 <= s0) e0 = clampMin(s0 + SNAP_M);
+    b.text = name; b.startMin = s0; b.endMin = e0;
+    close();
+    redrawAll();
+    await saveBlock(b);
+    showSaveToast('✅ 保存しました');
+  };
+  back.querySelector('.bt-save').addEventListener('click', save);
+  let composingS = false;
+  nameEl.addEventListener('compositionstart', () => { composingS = true; });
+  nameEl.addEventListener('compositionend',   () => { composingS = false; });
+  nameEl.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !composingS) { ev.preventDefault(); save(); } });
+}
+
+function updateHeaderSub() {
+  const sub = document.getElementById('headerSub');
+  if (!sub) return;
+  const n = schedBlocks.length;
+  if (layoutMode === 'vertical') {
+    sub.textContent = n > 0 ? `${n}件 — タップで名前と時刻を変更` : '長押しで予定を追加';
+  } else {
+    sub.textContent = n > 0 ? `${n}件保存済み — ドラッグで編集` : 'ドラッグで作成 · 移動 · リサイズ';
+  }
+}
+
+function redrawAll() {
+  if (layoutMode === 'vertical') { renderVtlBlocks(); }
+  else { renderBlocks(); }
+  updateClipUsed();
+  updateHeaderSub();
 }
 
 // ===== 現在時刻ライン =====
@@ -1893,12 +2089,7 @@ async function init() {
   wrap.scrollLeft = Math.max(0, minToX(scrollTarget) - 120);
 
   // ヘッダーのサブテキスト更新
-  const sub = document.getElementById('headerSub');
-  if (sub) {
-    sub.textContent = schedBlocks.length > 0
-      ? `${schedBlocks.length}件保存済み — ドラッグで編集`
-      : 'ドラッグで作成 · 移動 · リサイズ';
-  }
+  updateHeaderSub();
 
   // スマホでは縦レイアウトをデフォルトに
   if (window.innerWidth < 600 && layoutMode === 'horizontal') {
@@ -1910,6 +2101,8 @@ async function init() {
       document.getElementById('tlWrap').style.display    = 'none';
       document.getElementById('scrollHint').style.display = 'none';
       document.getElementById('vtlWrap').style.display   = '';
+      const _t0 = document.getElementById('vtlTip'); if (_t0) _t0.style.display = '';
+      updateHeaderSub();
       buildVerticalTimeline();
       renderVtlNotionBlocks();
       renderVtlBlocks();
